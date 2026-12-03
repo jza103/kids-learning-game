@@ -6,6 +6,13 @@ import { openDigPack, openPack, DAILY_PACK_CAP, packsLeftToday } from '../src/ec
 import { review, newItem, MAX_BOX, STAR_RULES } from '../src/srs.js';
 import { themesOpen } from '../src/content.js';
 import { mulberry32 } from '../src/rng.js';
+import { farmTrait } from '../src/farm-content.js';
+
+// A job that some missing rare/epic friend in an open theme has.
+function digAttr(p) {
+  const items = themesOpen(T0).flatMap((t) => t.items).filter((i) => i.rarity === 'epic' && !p.collection[i.id]);
+  return farmTrait(items[0].id).job;
+}
 
 const T0 = new Date(2026, 11, 3, 15).getTime();
 const DAY = 24 * 3600e3;
@@ -120,4 +127,62 @@ test('each try is kept for the grown-ups, with the misspelling', () => {
   for (let i = 0; i < LOG_MAX + 5; i++) p = recordAnswer(p, 'dog', 'wrong', T0 + i * MIN, undefined, { typed: `d${i}` }).profile;
   assert.equal(p.srs.dog.log.length, LOG_MAX);
   assert.equal(p.srs.dog.log.at(-1).typed, `d${LOG_MAX + 4}`);
+});
+
+test('test day: no star limit the day before the test and on test day (Friday unless set)', async () => {
+  const { noStarLimit, testTomorrow } = await import('../src/profile.js');
+  const p = kid();
+  const thu = new Date(2026, 11, 3, 15).getTime(); // Thursday
+  assert.equal(noStarLimit(p, thu), true);
+  assert.equal(testTomorrow(p, thu), true);
+  assert.equal(noStarLimit(p, thu + DAY), true, 'test day itself');
+  assert.equal(noStarLimit(p, thu - DAY), false);
+  assert.equal(noStarLimit({ ...p, testDay: null }, thu), false, 'no test');
+  assert.equal(noStarLimit({ ...p, testDay: 3 }, thu - DAY - DAY), true, 'test on Wednesday: Tuesday is open');
+  // A new word goes all the way to 5 stars on the day before the test.
+  let q = p;
+  for (let i = 0; i < 5; i++) q = recordAnswer(q, 'cat', 'correct', thu + i * MIN).profile;
+  assert.equal(q.srs.cat.box, MAX_BOX);
+  let r = { ...p, testDay: null };
+  for (let i = 0; i < 5; i++) r = recordAnswer(r, 'cat', 'correct', thu + i * MIN).profile;
+  assert.equal(r.srs.cat.box, STAR_RULES.dailyFrom);
+});
+
+test('grown-ups set stars: one word or the whole week; 5 pays mastery once', async () => {
+  const { setWordStars } = await import('../src/profile.js');
+  let p = kid();
+  p = setWordStars(p, ['cat'], 3, T0);
+  assert.equal(p.srs.cat.box, 3);
+  assert.equal(p.masteredWords || 0, 0);
+  p = setWordStars(p, ['cat', 'dog', 'sun'], 5, T0);
+  assert.equal(p.masteredWords, 3);
+  p = setWordStars(p, ['cat'], 0, T0);
+  p = setWordStars(p, ['cat'], 5, T0);
+  assert.equal(p.masteredWords, 3, 'not paid twice');
+  assert.equal(p.srs.cat.log.at(-1).r, 's');
+});
+
+test('Dig rewards are never just a common: rare-or-better, epic from the 3rd, or a free wish', async () => {
+  const { digWish, digWishPool } = await import('../src/economy.js');
+  const theme = themesOpen(T0)[0].id;
+  const p = { ...kid(), coins: 0, digPacks: [{ tier: 'epic' }, { tier: 'rare' }] };
+  for (let seed = 1; seed < 10; seed++) assert.equal(openDigPack(p, theme, T0, mulberry32(seed)).result.rarity, 'epic');
+  const attr = { kind: 'job', value: digAttr(p) };
+  const pool = digWishPool(p, attr, T0);
+  assert.ok(pool.length && pool.every((i) => i.rarity === 'epic' || i.rarity === 'rare'));
+  const w = digWish(p, attr, T0, mulberry32(2));
+  assert.ok(w.result.wish && !p.collection[w.result.item.id]);
+  assert.equal(w.profile.digPacks.length, 1);
+  assert.equal(packsLeftToday(w.profile, T0), DAILY_PACK_CAP - 1);
+});
+
+test('practice: a word missed today comes up much more than words already right today', () => {
+  let p = kid(['a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
+  let now = T0;
+  for (const id of ['a1', 'a2', 'a3', 'a4', 'a5']) for (let k = 0; k < 2; k++) p = recordAnswer(p, id, 'correct', (now += MIN)).profile;
+  p = recordAnswer(p, 'a6', 'wrong', (now += MIN)).profile;
+  const rng = mulberry32(9);
+  let a6 = 0;
+  for (let i = 0; i < 200; i++) if (pickPracticeWord(p, now + 5 * MIN, rng, []).item.id === 'a6') a6++;
+  assert.ok(a6 > 180, `a6 picked ${a6}/200`);
 });

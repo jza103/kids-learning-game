@@ -130,7 +130,7 @@ export function pickItem(theme, rarity, collection, rng = Math.random) {
 
 /**
  * Open a pack. opts.free: a Daily Dig pack (no nuggets, still uses one of
- * today's packs). opts.rare: guaranteed rare-or-better.
+ * today's packs). opts.tier: 'rare' = guaranteed rare-or-better, 'epic' = an epic.
  */
 export function openPack(profile, themeId, now, rng = Math.random, opts = {}) {
   const check = canOpenPack(profile, now);
@@ -141,7 +141,8 @@ export function openPack(profile, themeId, now, rng = Math.random, opts = {}) {
   const today = dayKey(now);
   const prev = profile.packs;
   let rarity = rollRarity(prev, rng);
-  if (opts.rare && rarity === 'common') rarity = rng() < ODDS.epic / (ODDS.epic + ODDS.rare) ? 'epic' : 'rare';
+  if (opts.tier === 'epic') rarity = 'epic';
+  else if (opts.tier === 'rare' && rarity === 'common') rarity = rng() < ODDS.epic / (ODDS.epic + ODDS.rare) ? 'epic' : 'rare';
   const item = pickItem(theme, rarity, profile.collection, rng);
   const duplicate = Boolean(profile.collection[item.id]);
   const shards = duplicate ? SHARDS_FOR_DUPLICATE[rarity] : 0;
@@ -162,12 +163,53 @@ export function openPack(profile, themeId, now, rng = Math.random, opts = {}) {
   return { profile: next, result: { item, rarity, duplicate, shards, themeId } };
 }
 
-/** Open the oldest banked Daily Dig pack (src/dailydig.js). */
+// --- Daily Dig rewards (src/dailydig.js) ---
+// A banked Dig reward is { tier: 'rare' | 'epic' }. The kid uses it either as
+// a free pack of at least that tier, or as a free wish at the Wishing Well.
+// Either way it uses one of today's packs (the daily cap holds).
+export const digTier = (reward) => reward?.tier || 'rare'; // older saves: { rare }
+
+/** Open the oldest banked Daily Dig reward as a pack. */
 export function openDigPack(profile, themeId, now, rng = Math.random) {
   const [first, ...rest] = profile.digPacks || [];
   if (!first) throw new Error('no dig pack');
-  const r = openPack(profile, themeId, now, rng, { free: true, rare: first.rare });
+  const r = openPack(profile, themeId, now, rng, { free: true, tier: digTier(first) });
   return { profile: { ...r.profile, digPacks: rest }, result: { ...r.result, dig: true } };
+}
+
+/** What a Dig wish for this trait would give: missing friends, best tier first. */
+export function digWishPool(profile, attr, now) {
+  const [first] = profile.digPacks || [];
+  if (!first) return [];
+  const all = wishPool(profile, attr, now);
+  const order = digTier(first) === 'epic' ? ['epic', 'rare', 'common'] : ['rare', 'epic', 'common'];
+  const rarity = order.find((r) => all.some((i) => i.rarity === r));
+  return all.filter((i) => i.rarity === rarity);
+}
+
+/** Use the oldest banked Daily Dig reward as a free wish. */
+export function digWish(profile, attr, now, rng = Math.random) {
+  if (packsLeftToday(profile, now) <= 0) throw new Error('cannot wish: cap');
+  const pool = digWishPool(profile, attr, now);
+  if (!pool.length) throw new Error('cannot wish: none');
+  const item = pool[Math.floor(rng() * pool.length)];
+  const today = dayKey(now);
+  const prev = profile.packs;
+  return {
+    profile: {
+      ...profile,
+      digPacks: profile.digPacks.slice(1),
+      collection: { ...profile.collection, [item.id]: 1 },
+      packs: {
+        day: today,
+        openedToday: (prev.day === today ? prev.openedToday : 0) + 1,
+        sinceRare: item.rarity === 'common' ? prev.sinceRare + 1 : 0,
+        sinceEpic: item.rarity === 'epic' ? 0 : prev.sinceEpic + 1,
+        total: prev.total + 1,
+      },
+    },
+    result: { item, rarity: item.rarity, duplicate: false, shards: 0, wish: true, dig: true, themeId: item.theme },
+  };
 }
 
 /** Spend shards to get a specific collectible you don't have yet. */

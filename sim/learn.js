@@ -11,6 +11,9 @@ import {
 import { claimSetRewards } from '../src/progress.js';
 import { themesOpen, ITEMS_BY_ID } from '../src/content.js';
 import { MAX_BOX } from '../src/srs.js';
+import { digProgress } from '../src/dailydig.js';
+
+export const DIG_SESSION_MAX = 40;
 
 const SEC = 1000;
 // Rough seconds per answer, for play-time estimates.
@@ -42,7 +45,11 @@ export function spellingRound(ctx) {
   if (!currentWords(p).length && !p.words.length) return;
   let recent = [];
   let reviewUsed = 0;
-  for (let i = 0; i < 10; i++) {
+  // Like the app: while today's Dig isn't done, the session keeps going until
+  // it is (a sim kid gives up after DIG_SESSION_MAX answers).
+  const d0 = digProgress(p, now);
+  const digMode = d0.total > 0 && !d0.claimed;
+  for (let i = 0; digMode ? i < DIG_SESSION_MAX && !digProgress(p, now).claimed : i < 10; i++) {
     const pick = pickPracticeWord(p, now, ctx.rng, recent, reviewUsed);
     if (!pick) break;
     if (pick.review) reviewUsed++;

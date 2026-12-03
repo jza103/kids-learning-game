@@ -180,8 +180,13 @@ export const REVIEW_CHANCE = 0.2;
 export const REVIEW_CHANCE_WHEN_IDLE = 0.6; // when nothing this week is due
 export const MAX_REVIEW_PER_ROUND = 3;
 
+// Picking this week's words (Jason, 2026-12-03): words still to dig today come
+// first, a word missed today comes back much more (MISSED_TODAY_BOOST per miss),
+// and words already right today only rarely (DUG_WEIGHT).
 const DIG_WEIGHT = 4;
-const NOT_DUE_FLOOR = 0.25;
+const MISSED_TODAY_BOOST = 2;
+const DUG_WEIGHT = 0.05;
+const DUG_WEIGHT_AFTER = 0.3; // once the whole dig is done
 
 /**
  * Pick the next word for a round. Mostly this week's words (weighted by the
@@ -207,10 +212,12 @@ export function pickPracticeWord(profile, now, rng = Math.random, recent = [], r
   let pool = current.filter((i) => !recent.includes(i.id));
   if (!pool.length) pool = current;
   const anyLeft = pool.some((i) => !done.has(i.id));
+  const missed = dig.missed || {};
   const weight = (i) => {
-    if (!anyLeft) return weightFor(i, now);
-    if (done.has(i.id)) return 0.15 * Math.max(weightFor(i, now), NOT_DUE_FLOOR);
-    return Math.max(weightFor(i, now), DIG_WEIGHT) * (i.lastResult === 'wrong' ? 1.5 : 1);
+    const boost = 1 + MISSED_TODAY_BOOST * Math.min(missed[i.id] || 0, 3);
+    if (!done.has(i.id)) return Math.max(weightFor(i, now), DIG_WEIGHT) * boost;
+    if (anyLeft) return DUG_WEIGHT;
+    return Math.max(weightFor(i, now), 0.25) * (missed[i.id] ? boost : DUG_WEIGHT_AFTER);
   };
   const item = weightedPick(pool.map((i) => [i, weight(i)]), rng);
   return item ? { item, review: false } : null;
@@ -220,6 +227,46 @@ export function pickPracticeWord(profile, now, rng = Math.random, recent = [], r
  * Record one answer: updates the schedule, pays coins and XP.
  * result: 'correct' | 'assisted' | 'wrong'.
  */
+// --- Test day (Jason, 2026-12-03) ---
+// On the day before the spelling test (and on test day itself) there's no
+// one-star-a-day limit, so a kid can practice a word all the way to 5 stars.
+// profile.testDay: 0 (Sun) .. 6 (Sat), or null for no test day. Unset = Friday.
+export const DEFAULT_TEST_DAY = 5;
+export const testDayOf = (p) => (p.testDay === undefined ? DEFAULT_TEST_DAY : p.testDay);
+
+export function noStarLimit(p, now) {
+  const t = testDayOf(p);
+  if (t == null) return false;
+  const day = new Date(now).getDay();
+  return day === t || day === (t + 6) % 7;
+}
+
+/** True on the day before the test (for the hub note). */
+export function testTomorrow(p, now) {
+  const t = testDayOf(p);
+  return t != null && new Date(now).getDay() === (t + 6) % 7;
+}
+
+/**
+ * Grown-ups set a word's stars by hand (0..MAX_BOX). Setting 5 for the first
+ * time counts as mastering it (pays the usual mastery reward once).
+ */
+export function setWordStars(profile, wordIds, stars, now) {
+  const n = Math.max(0, Math.min(MAX_BOX, Math.round(stars)));
+  let p = { ...profile, srs: { ...profile.srs } };
+  for (const id of wordIds) {
+    const before = p.srs[id];
+    if (!before) continue;
+    const firstMastery = n >= MAX_BOX && before.masteredAt == null && !(p.masteryPaid || []).includes(id);
+    p.srs[id] = { ...before, box: n, starDay: null, dueAt: now, masteredAt: before.masteredAt ?? (n >= MAX_BOX ? now : null), log: [...(before.log || []), { t: now, r: 's', stars: n }].slice(-LOG_MAX) };
+    if (firstMastery) {
+      p = rewardMastery(p);
+      p = claimLegends(p).profile;
+    }
+  }
+  return p;
+}
+
 // Last tries kept per word for the grown-ups' history (attempt log).
 export const LOG_MAX = 40;
 
@@ -230,7 +277,7 @@ export function recordAnswer(profile, wordId, result, now, powers = { xp: 0 }, {
   const coins = paid.coins;
   const entry = { t: now, r: result[0] }; // c(orrect) a(ssisted) w(rong)
   if (result === 'wrong' && typed != null) entry.typed = String(typed).slice(0, 60);
-  const after = { ...review(before, result, now), log: [...(before.log || []), entry].slice(-LOG_MAX) };
+  const after = { ...review(before, result, now, { daily: !noStarLimit(profile, now) }), log: [...(before.log || []), entry].slice(-LOG_MAX) };
   const mastered = before.masteredAt == null && after.masteredAt != null && !(profile.masteryPaid || []).includes(wordId);
   const xp = applyXpBoost(XP_PER[result] + (mastered ? XP_PER.mastered : 0), powers);
   let next = {
