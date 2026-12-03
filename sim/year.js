@@ -158,6 +158,14 @@ function summarize(ctx, kid, style, milestones, mem) {
     friends: { total: collection.length, ultra: byRarity('ultra'), legendary: byRarity('legendary'), of: THEMES.flatMap((t) => t.items).length + LEGENDS.length },
     shards: { dupes: stats.dupShards, refresh: stats.refreshShards, trips: stats.tripShards, spent: stats.shardsSpent, crafted: stats.crafted, left: p.shards },
     weekStars: (p.weekStars || []).length,
+    digs: p.digsDone || 0,
+    // Weekly-list words that reached 5 stars before their list's week ended.
+    inWeek: (() => {
+      const list = p.words.filter((w) => /^w\d/.test(w.id));
+      const fast = list.filter((w) => p.srs[w.id]?.masteredAt != null && p.srs[w.id].masteredAt - w.addedAt < 7 * DAY);
+      return { fast: fast.length, total: list.length };
+    })(),
+    digPacks: stats.digPacks || 0,
     sun: { earned: p.sunEarned || 0, poured: stats.poured, leftInJar: p.sunJar || 0, golden: stats.golden },
     grove: f ? {
       level: F.farmLevel(f),

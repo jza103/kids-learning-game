@@ -7,7 +7,9 @@ import { TRICKY_SETS } from './tricky-words.js';
 import { addWords, cleanEntries } from './profile.js';
 
 export const WEEK_MS = 7 * 24 * 3600e3;
-export const READY_STARS = 3;
+// 4 since 2026-12-03, when day one started giving 3 stars: keeps "ready for more"
+// at 2+ days of practice, and stops a same-day new set from paying a second Daily Dig.
+export const READY_STARS = 4;
 
 export function trickyState(p) {
   return { on: false, next: 0, lastAt: null, batch: null, ...(p.tricky || {}) };
