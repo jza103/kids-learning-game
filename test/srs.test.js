@@ -122,7 +122,7 @@ test('star rules: one star a day from 2 stars up (spelling, Word Match), and a m
     let now = T0;
     for (let i = 0; i < 6; i++) item = review(item, 'correct', (now += 60e3));
     assert.equal(item.box, 2, 'two stars on the first day');
-    assert.deepEqual({ ...saved }, { dailyFrom: 2, missDrop: 2 }, 'on by default (Jason, 2026-11-20)');
+    assert.deepEqual({ ...saved }, { dailyFrom: 3, missDrop: 2 }, 'on by default (Jason, 2026-11-20; 3 stars on day one since 2026-12-03)');
     assert.equal(item.correct, 6, 'right answers still count');
     item = review(item, 'correct', T0 + 86400e3);
     item = review(item, 'correct', T0 + 86400e3 + 60e3);

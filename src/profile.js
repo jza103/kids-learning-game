@@ -1,6 +1,8 @@
 // Per-kid profile: their word list, spaced-repetition state, wallet,
 // collection and cosmetics.
-import { MAX_BOX, newItem, review, isDue, pickNext } from './srs.js';
+import { MAX_BOX, newItem, review, isDue, pickNext, weightFor } from './srs.js';
+import { digAnswer, digOf } from './dailydig.js';
+import { weightedPick } from './rng.js';
 import { coinsForAnswer, earnCoins, newPackState, rewardMastery } from './economy.js';
 import { claimLegends } from './legend.js';
 import { XP_PER, applyXpBoost } from './progress.js';
@@ -178,6 +180,9 @@ export const REVIEW_CHANCE = 0.2;
 export const REVIEW_CHANCE_WHEN_IDLE = 0.6; // when nothing this week is due
 export const MAX_REVIEW_PER_ROUND = 3;
 
+const DIG_WEIGHT = 4;
+const NOT_DUE_FLOOR = 0.25;
+
 /**
  * Pick the next word for a round. Mostly this week's words (weighted by the
  * scheduler); sometimes a due word from earlier weeks.
@@ -191,8 +196,23 @@ export function pickPracticeWord(profile, now, rng = Math.random, recent = [], r
   if (reviewDue.length && reviewUsed < MAX_REVIEW_PER_ROUND && (!current.length || rng() < chance)) {
     return { item: pickNext(reviewDue, now, rng, recent), review: true };
   }
-  const pool = current.length ? current : activeItems(profile);
-  const item = pickNext(pool, now, rng, recent);
+  if (!current.length) {
+    const item = pickNext(activeItems(profile), now, rng, recent);
+    return item ? { item, review: false } : null;
+  }
+  // Daily Dig: words still to dig today come up first (a word just missed
+  // most of all); words already dug today only now and then.
+  const dig = digOf(profile, now);
+  const done = new Set(dig.done);
+  let pool = current.filter((i) => !recent.includes(i.id));
+  if (!pool.length) pool = current;
+  const anyLeft = pool.some((i) => !done.has(i.id));
+  const weight = (i) => {
+    if (!anyLeft) return weightFor(i, now);
+    if (done.has(i.id)) return 0.15 * Math.max(weightFor(i, now), NOT_DUE_FLOOR);
+    return Math.max(weightFor(i, now), DIG_WEIGHT) * (i.lastResult === 'wrong' ? 1.5 : 1);
+  };
+  const item = weightedPick(pool.map((i) => [i, weight(i)]), rng);
   return item ? { item, review: false } : null;
 }
 
@@ -200,12 +220,17 @@ export function pickPracticeWord(profile, now, rng = Math.random, recent = [], r
  * Record one answer: updates the schedule, pays coins and XP.
  * result: 'correct' | 'assisted' | 'wrong'.
  */
-export function recordAnswer(profile, wordId, result, now, powers = { xp: 0 }) {
+// Last tries kept per word for the grown-ups' history (attempt log).
+export const LOG_MAX = 40;
+
+export function recordAnswer(profile, wordId, result, now, powers = { xp: 0 }, { typed } = {}) {
   const before = profile.srs[wordId];
   if (!before) throw new Error(`unknown word: ${wordId}`);
   const paid = earnCoins(profile, coinsForAnswer(before, result), now);
   const coins = paid.coins;
-  const after = review(before, result, now);
+  const entry = { t: now, r: result[0] }; // c(orrect) a(ssisted) w(rong)
+  if (result === 'wrong' && typed != null) entry.typed = String(typed).slice(0, 60);
+  const after = { ...review(before, result, now), log: [...(before.log || []), entry].slice(-LOG_MAX) };
   const mastered = before.masteredAt == null && after.masteredAt != null && !(profile.masteryPaid || []).includes(wordId);
   const xp = applyXpBoost(XP_PER[result] + (mastered ? XP_PER.mastered : 0), powers);
   let next = {
@@ -224,9 +249,10 @@ export function recordAnswer(profile, wordId, result, now, powers = { xp: 0 }) {
     const claimed = claimLegends(next);
     ({ profile: next, newly: legends, star: weekStar } = claimed);
   }
-  let sun, shards;
+  let sun, shards, dug, dig;
   ({ profile: next, sun, shards } = learnRewards(next, before, result, now, { mastered }));
+  ({ profile: next, dug, claimed: dig } = digAnswer(next, wordId, result, before, now));
   // Right, but the word already earned its star today (STAR_RULES.dailyFrom).
   const starWaits = result === 'correct' && after.box === before.box && before.box < MAX_BOX;
-  return { profile: next, coins, xp, mastered, starWaits, legends, weekStar, sun, shards };
+  return { profile: next, coins, xp, mastered, starWaits, legends, weekStar, sun, shards, dug, dig };
 }

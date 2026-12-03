@@ -128,22 +128,27 @@ export function pickItem(theme, rarity, collection, rng = Math.random) {
   return pool[Math.floor(rng() * pool.length)];
 }
 
-export function openPack(profile, themeId, now, rng = Math.random) {
+/**
+ * Open a pack. opts.free: a Daily Dig pack (no nuggets, still uses one of
+ * today's packs). opts.rare: guaranteed rare-or-better.
+ */
+export function openPack(profile, themeId, now, rng = Math.random, opts = {}) {
   const check = canOpenPack(profile, now);
-  if (!check.ok) throw new Error(`cannot open pack: ${check.reason}`);
+  if (!check.ok && !(opts.free && check.reason === 'coins')) throw new Error(`cannot open pack: ${check.reason}`);
   const theme = themesOpen(now).find((t) => t.id === themeId);
   if (!theme) throw new Error(`unknown or not yet open theme: ${themeId}`);
 
   const today = dayKey(now);
   const prev = profile.packs;
-  const rarity = rollRarity(prev, rng);
+  let rarity = rollRarity(prev, rng);
+  if (opts.rare && rarity === 'common') rarity = rng() < ODDS.epic / (ODDS.epic + ODDS.rare) ? 'epic' : 'rare';
   const item = pickItem(theme, rarity, profile.collection, rng);
   const duplicate = Boolean(profile.collection[item.id]);
   const shards = duplicate ? SHARDS_FOR_DUPLICATE[rarity] : 0;
 
   const next = {
     ...profile,
-    coins: profile.coins - packCost(profile, now),
+    coins: profile.coins - (opts.free ? 0 : packCost(profile, now)),
     shards: profile.shards + shards,
     collection: { ...profile.collection, [item.id]: (profile.collection[item.id] || 0) + 1 },
     packs: {
@@ -155,6 +160,14 @@ export function openPack(profile, themeId, now, rng = Math.random) {
     },
   };
   return { profile: next, result: { item, rarity, duplicate, shards, themeId } };
+}
+
+/** Open the oldest banked Daily Dig pack (src/dailydig.js). */
+export function openDigPack(profile, themeId, now, rng = Math.random) {
+  const [first, ...rest] = profile.digPacks || [];
+  if (!first) throw new Error('no dig pack');
+  const r = openPack(profile, themeId, now, rng, { free: true, rare: first.rare });
+  return { profile: { ...r.profile, digPacks: rest }, result: { ...r.result, dig: true } };
 }
 
 /** Spend shards to get a specific collectible you don't have yet. */

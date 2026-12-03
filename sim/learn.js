@@ -6,7 +6,7 @@ import { pickBoard, recordMatch, vocabOf, vocabItems } from '../src/vocab.js';
 import { mathState, poolFor, pickFact, recordFact, maybeUnlock, isWarmup, factById, UNLOCK_ORDER } from '../src/math.js';
 import { friendsAfterAnswer, teamPowersFor, friendInfo } from '../src/friends.js';
 import {
-  canOpenPack, openPack, openSuperPack, craft, CRAFT_COST, packCost,
+  canOpenPack, openPack, openDigPack, packsLeftToday, openSuperPack, craft, CRAFT_COST, packCost,
 } from '../src/economy.js';
 import { claimSetRewards } from '../src/progress.js';
 import { themesOpen, ITEMS_BY_ID } from '../src/content.js';
@@ -156,6 +156,13 @@ export function shop(ctx, { packs = true, craftWithShards = true } = {}) {
     p = r.profile;
     ctx.stats.superOpened++;
     if (r.result.gold) ctx.stats.gold++;
+  }
+  // Daily Dig packs are free but use one of today's packs.
+  while ((p.digPacks || []).length && packsLeftToday(p, now) > 0) {
+    const best = [...themes].sort((a, b) => missingIn(b) - missingIn(a))[0];
+    p = openDigPack(p, best.id, now, ctx.rng).profile;
+    ctx.stats.packs++;
+    ctx.stats.digPacks = (ctx.stats.digPacks || 0) + 1;
   }
   if (packs) {
     while (canOpenPack(p, now).ok) {

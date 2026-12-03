@@ -39,7 +39,10 @@ export function needsRefresh(item, now = Date.now()) {
 //   a day (null = no limit). Rewards spaced practice over one-day cramming.
 //   Math opts out (review(..., { daily: false })): Jason, no cap on facts.
 // missDrop: stars lost on a miss (MAX_BOX = back to 0, the classic Leitner rule).
-export const STAR_RULES = { dailyFrom: 2, missDrop: 2 };
+// 2026-12-03: dailyFrom 2 -> 3 (Jason: kids who skip a day never reached 5
+// stars in a list's week). Now the first 3 stars can come on day one and a
+// word can be mastered on its 3rd day of practice.
+export const STAR_RULES = { dailyFrom: 3, missDrop: 2 };
 
 export function newItem(id, now) {
   return { id, box: 0, dueAt: now, seen: 0, correct: 0, misses: 0, lastResult: null, masteredAt: null };

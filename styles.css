@@ -441,6 +441,19 @@ button.plot, .critter { position: relative; }
 .grant-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .grant-row .row { gap: 6px; }
 
+/* Daily Dig */
+.dig-card { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.dig-card.done { border-color: var(--good); }
+.dig-bar { height: 10px; margin-top: 6px; }
+.dig-card.done .dig-bar > div { background: var(--good); }
+
+/* Grown-ups: a word's tries */
+.history-row td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.word-history p { margin: 4px 0; }
+.history-list { margin: 4px 0; padding-left: 18px; }
+.history-list li { margin: 2px 0; }
+.miss-try { color: var(--bad, #c0392b); font-family: ui-monospace, Menlo, monospace; }
+
 /* Natural voice downloads and per-word voice tags */
 .nv-bulk { margin: 4px 0 10px; }
 .nv-bulk button { margin-left: 6px; }
