@@ -453,3 +453,11 @@ button.plot, .critter { position: relative; }
 .history-list { margin: 4px 0; padding-left: 18px; }
 .history-list li { margin: 2px 0; }
 .miss-try { color: var(--bad, #c0392b); font-family: ui-monospace, Menlo, monospace; }
+
+/* Natural voice downloads and per-word voice tags */
+.nv-bulk { margin: 4px 0 10px; }
+.nv-bulk button { margin-left: 6px; }
+.nv-lines { margin: 8px 0; }
+.nv-word { display: inline-block; margin-top: 2px; }
+.nv-has { color: var(--good); }
+.nv-mini { padding: 2px 8px; min-height: 0; font-size: 0.85em; }

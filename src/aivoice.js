@@ -84,7 +84,32 @@ export function clipsForList(list) {
 
 /** Cache key for a clip. Not a real URL; it only names the stored audio. */
 export function clipUrl(voiceId, clipId) {
-  return `https://audio.local/${encodeURIComponent(voiceId)}/${encodeURIComponent(clipId)}`;
+  return new URL(`https://audio.local/${encodeURIComponent(voiceId)}/${encodeURIComponent(clipId)}`).href;
+}
+
+/**
+ * Which voice each clip has saved audio in: the first of voiceIds (in play
+ * order) that has it, or null when only the built-in voice can read it.
+ */
+export function clipVoices(savedUrls, specs, voiceIds) {
+  const saved = new Set(savedUrls);
+  const ids = voiceIds.filter(Boolean);
+  return new Map(specs.map((c) => [c.id, ids.find((v) => saved.has(clipUrl(v, c.id))) || null]));
+}
+
+/** The clips that no voice has audio for yet (what a download would fetch). */
+export function missingClips(savedUrls, specs, voiceIds) {
+  const by = clipVoices(savedUrls, specs, voiceIds);
+  return specs.filter((c) => !by.get(c.id));
+}
+
+/**
+ * How a word sounds right now: 'none' (built-in voice), 'some' (part of its
+ * clips) or 'all', and the voice of its first saved clip.
+ */
+export function wordVoiceState(byClip, specs) {
+  const voices = specs.map((c) => byClip.get(c.id)).filter(Boolean);
+  return { state: !voices.length ? 'none' : voices.length < specs.length ? 'some' : 'all', voiceId: voices[0] || null, mixed: new Set(voices).size > 1 };
 }
 
 /** The clips a word needs: the word, plus word-sentence-word if it has a sentence. */
@@ -236,6 +261,11 @@ export async function getClip(voiceId, clipId) {
 }
 
 /** Count how many of these clips are already saved for this voice. */
+export async function savedClipUrls() {
+  if (typeof caches === 'undefined') return [];
+  return (await (await audioCache()).keys()).map((r) => r.url);
+}
+
 export async function countReady(voiceId, specs) {
   let n = 0;
   for (const c of specs) if (await hasClip(voiceId, c)) n++;
@@ -243,15 +273,17 @@ export async function countReady(voiceId, specs) {
 }
 
 /**
- * Generate and save any clips that don't exist yet. Stops at the first key or
- * quota problem. onProgress(done, total) after each clip.
+ * Generate and save any clips that don't exist yet for this voice. Only ever
+ * called from a grown-up's tap. Stops at the first key or quota problem, or
+ * when shouldStop() turns true. onProgress(done, total) after each clip.
  */
-export async function prepareClips(key, voiceId, specs, onProgress = () => {}) {
+export async function prepareClips(key, voiceId, specs, onProgress = () => {}, shouldStop = () => false) {
   const cache = await audioCache();
   const missing = [];
   for (const c of specs) if (!(await cache.match(clipUrl(voiceId, c.id)))) missing.push(c);
   let made = 0;
   for (const c of missing) {
+    if (shouldStop()) return { made, missing: missing.length, error: null, stopped: true };
     try {
       const blob = await generateClip(key, voiceId, c);
       await cache.put(clipUrl(voiceId, c.id), new Response(blob, { headers: { 'Content-Type': 'audio/mpeg' } }));
@@ -285,6 +317,19 @@ export function loadedClip(voiceId, spec) {
 export function staleClipUrls(savedUrls, specs) {
   const keep = new Set(specs.map((c) => encodeURIComponent(c.id)));
   return savedUrls.filter((u) => !keep.has(u.split('/').pop()));
+}
+
+/** Delete one voice's saved audio for these clips (to make them again in another voice). */
+export async function deleteClips(voiceId, specs) {
+  if (typeof caches === 'undefined') return;
+  const cache = await audioCache();
+  for (const c of specs) {
+    const u = clipUrl(voiceId, c.id);
+    await cache.delete(u);
+    const obj = objectUrls.get(u);
+    if (obj) URL.revokeObjectURL(obj);
+    objectUrls.delete(u);
+  }
 }
 
 /** Delete saved audio that no word needs any more, for every voice. */

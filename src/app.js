@@ -27,7 +27,8 @@ import { createVocab, VOCAB_SCREENS } from './vocab-ui.js';
 import { createWordLists } from './wordlists-ui.js';
 import { vocabOf } from './vocab.js';
 import { sayWord, saySentence, speechAvailable, setSpeechPrefs, englishVoices, currentVoice, onVoicesChanged, unlockAudio, preloadSpeech, sayBuiltIn } from './speech.js';
-import { getKey, setKey, listVoicesOrDefaults, prepareClips, countReady, clipSpecs, clipsForWord, clipsForVocab, sentenceClip, pruneClips, charCount, clearClips, generateClip } from './aivoice.js';
+import { getKey, setKey, listVoicesOrDefaults, clipSpecs, clipsForWord, clipsForVocab, sentenceClip, pruneClips, clearClips, generateClip, savedClipUrls, missingClips } from './aivoice.js';
+import { createVoiceUi } from './voiceui.js';
 import { voiceQuality } from './voices.js';
 import { teamPowersFor, friendsAfterAnswer } from './friends.js';
 import { friendDetailsHtml, teamLineHtml, friendSummaryHtml, friendsHelpHtml } from './friendsui.js';
@@ -36,19 +37,25 @@ import { initMath } from './mathgame.js';
 import { initFarm } from './farmui.js';
 
 // Shown on the grown-ups screen so you can tell an update has arrived.
-const APP_VERSION = '2026-12-03.1';
+const APP_VERSION = '2026-12-03.2';
 const app = document.getElementById('app');
 let data = load();
 // claimLegends also catches sets finished before Legendaries existed.
 for (const id of Object.keys(data.profiles)) data.profiles[id] = claimLegends(migrateProfile(data.profiles[id])).profile;
 data.settings = { voiceURI: null, rate: 0.85, ...(data.settings || {}) };
-data.settings.ai = { enabled: false, voiceId: null, voiceName: null, listVoices: [], ...(data.settings.ai || {}) };
+data.settings.ai = { enabled: false, voiceId: null, voiceName: null, listVoices: [], madeVoices: [], ...(data.settings.ai || {}) };
 applySpeech();
 
-/** Use the ElevenLabs voice only when it's switched on and a key is saved. */
+/**
+ * Play saved ElevenLabs audio when the AI voice is switched on: the chosen
+ * voice first, then any other voice words were downloaded in (so changing the
+ * voice never leaves words silent or forces a new download). Audio that came
+ * in word list files plays either way.
+ */
 function applySpeech() {
   const ai = data.settings.ai;
-  setSpeechPrefs({ ...data.settings, aiVoiceId: ai.enabled && ai.voiceId && getKey() ? ai.voiceId : null, listVoiceIds: (ai.listVoices || []).map((v) => v.id) });
+  const made = ai.enabled ? (ai.madeVoices || []).map((v) => v.id) : [];
+  setSpeechPrefs({ ...data.settings, aiVoiceId: ai.enabled && ai.voiceId ? ai.voiceId : null, listVoiceIds: [...made, ...(ai.listVoices || []).map((v) => v.id)] });
 }
 
 /** Every clip the kids' words need: spelling words and Word Match words. */
@@ -67,7 +74,6 @@ function checkTricky() {
   if (!r) return;
   update(r.profile);
   ui.hubNote = `🔤 New tricky words this week: ${r.set.name}!`;
-  setTimeout(prepareAllClips, 0);
 }
 
 /** This week's tricky set, if this week's words came from the list. */
@@ -610,6 +616,7 @@ const screens = {
         <div class="card">
           <h3>${esc(kid.name)}'s word bank</h3>
           <p>${bank.length} words · ${sum.mastered} mastered · ${sum.learning} learning · ${sum.new} not tried yet · ${kid.stats.correct}/${kid.stats.answered} correct overall</p>
+          ${bank.length && (getKey() || voice.voiceIds().length) ? `<div class="nv-lines"><strong class="small">This week's words</strong> ${voice.bulkHtml(`week:${kid.id}`)}${bank.length > week.size ? `<strong class="small">All ${bank.length} words</strong> ${voice.bulkHtml(`spelling:${kid.id}`)}` : ''}</div>` : ''}
           ${
             bank.length
               ? `<table><tr><th>Word</th><th>Mastery</th><th>Right</th><th>Missed</th><th>Added</th><th></th></tr>
@@ -617,7 +624,7 @@ const screens = {
                   .map((w) => {
                     const i = kid.srs[w.id];
                     const open = ui.historyWord === w.id;
-                    return `<tr><td><strong>${esc(w.word)}</strong>${week.has(w.id) ? ' <span class="tag">this week</span>' : ''}</td>
+                    return `<tr><td><strong>${esc(w.word)}</strong>${week.has(w.id) ? ' <span class="tag">this week</span>' : ''}<div>${voice.wordTagHtml(`word:${kid.id}:${w.id}`)}</div></td>
                       <td>${starsHtml(i)} <span class="small muted">${masteryRating(i).label}</span></td>
                       <td>${i?.correct ?? 0}</td><td>${i?.misses ?? 0}</td>
                       <td class="small muted">${new Date(w.addedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</td>
@@ -630,7 +637,7 @@ const screens = {
           <p class="small muted">Mastery is a 0–${MAX_BOX} star rating. The first 3 stars can come on the first day; from then on a word earns at most one new star a day, so a word takes at least 3 days of practice (they don't have to be in a row) to master and cramming a list in one sitting doesn't (Word Match works the same way; times tables don't wait). A miss takes away 2 stars.
             ⛏️ Today's Dig: each day, spelling every word on this week's list right ${DIG_STREAK} times in a row (words with ${DIG_EASY_FROM}+ stars just once, so it gets quicker each day) pays a free pack (it uses one of the day's ${DAILY_PACK_CAP} packs) and bonus nuggets: ${DIG_REWARDS.map((r) => r.coins).join(', ')} on the 1st, 2nd and 3rd+ Dig of a list, and from the 3rd the pack has a rare or better friend.
             📜 shows a word's recent tries, with how it was misspelled.
-            🔊 plays a word the way the kids hear it. ✕ deletes a word completely (for typos), stars and all. Nuggets and cards already earned stay.</p>
+            🔊 plays a word the way the kids hear it (🎙️ means it has a natural voice saved, and which one; ⬇ downloads one word). ✕ deletes a word completely (for typos), stars and all. Nuggets and cards already earned stay.</p>
           <p class="small muted preview-status"></p>
         </div>
         ${vocab.parentHtml(kid)}`
@@ -741,15 +748,22 @@ function aiVoiceHtml() {
         <option value="${esc(ai.voiceId || '')}">${esc(ai.voiceName || 'Loading voices…')}</option>
       </select>
       <button class="secondary" data-action="ai-test">🔊 Test</button>
-      <button class="secondary" data-action="ai-prepare">Get audio now</button>
     </div>
     <p class="small" id="ai-status" aria-live="polite">Checking saved audio…</p>
-    <p class="small muted">Audio is fetched automatically when you add words and saved on this iPad, so the game works offline.
-      Words without saved audio use the built-in voice. <button class="ghost" data-action="ai-remove-key">Remove key</button></p>`;
+    <p class="small muted">Nothing is downloaded on its own. Picking a voice here only sets the voice for <em>new</em> downloads; words keep the voice they were downloaded in.
+      To download, tap ⬇ Download in a kid's word bank (this week's words or all of them), in their Word Match words, or on a list in 📚 Word lists. Each one says how many clips and about how many ElevenLabs characters it uses before it starts.
+      Every word shows 🎙️ and its voice when it has a natural voice, and 🔊 plays it. Words without one use the built-in voice.
+      <button class="ghost" data-action="ai-remove-key">Remove key</button></p>`;
 }
 
 let aiVoicesCache = null;
 let aiVoicesLimited = false;
+const aiSamples = new Map();
+
+/** Added to a "words added" note when this device can download a natural voice. */
+function voiceNote() {
+  return getKey() && data.settings.ai.voiceId ? ' To give them the natural voice, tap ⬇ Download in the word bank below.' : '';
+}
 
 /** Fill the AI voice list and status on the grown-ups screen without re-rendering it. */
 async function refreshAiPanel() {
@@ -779,7 +793,6 @@ async function refreshAiPanel() {
     return;
   }
   await refreshAiStatus();
-  prepareAllClips();
 }
 
 function limitedNote() {
@@ -795,27 +808,18 @@ async function refreshAiStatus() {
   const ai = data.settings.ai;
   if (!ai.voiceId) return;
   const specs = allClipSpecs();
-  const ready = await countReady(ai.voiceId, specs);
+  const missing = missingClips(await savedClipUrls().catch(() => []), specs, voice.voiceIds());
   setAiStatus(
-    `${ai.enabled ? 'On' : 'Off'} · ${ready} of ${specs.length} words and sentences have audio saved on this iPad. ` +
-      `All of them together are ${charCount(specs).toLocaleString()} characters of ElevenLabs credit, and each is only fetched once.` +
+    `${ai.enabled ? 'On' : 'Off'} · ${specs.length - missing.length} of ${specs.length} of the kids' words and sentences have a natural voice saved on this iPad.` +
+      (missing.length ? ` The other ${missing.length} use the built-in voice until you download them.` : '') +
       limitedNote(),
   );
 }
 
-/** Play a word the way the kids will hear it, fetching its AI audio first if needed. */
+/** Play a word the way the kids will hear it, from saved audio only (never downloads). */
 async function previewWord(w) {
   unlockAudio();
-  const ai = data.settings.ai;
-  const key = getKey();
-  const status = (t) => app.querySelectorAll('.preview-status').forEach((el) => (el.textContent = t));
-  if (ai.enabled && ai.voiceId && key) {
-    const specs = clipsForWord(w);
-    status('Getting audio…');
-    const res = await prepareClips(key, ai.voiceId, specs);
-    status(res.error || '');
-    await preloadSpeech(specs);
-  }
+  await preloadSpeech(clipsForWord(w));
   return w.sentence ? saySentence(w.word, w.sentence) : sayWord(w.word);
 }
 
@@ -855,21 +859,10 @@ app.addEventListener('keydown', (e) => {
   inputs[inputs.indexOf(e.target) + 1]?.focus();
 });
 
-let preparing = false;
-/** Fetch audio for every word and sentence that doesn't have it yet. */
-async function prepareAllClips() {
-  const ai = data.settings.ai;
-  const key = getKey();
-  if (preparing || !ai.enabled || !ai.voiceId || !key) return;
-  preparing = true;
-  try {
-    await pruneClips([...allClipSpecs(), ...wordlists.librarySpecs()]).catch(() => {});
-    const res = await prepareClips(key, ai.voiceId, allClipSpecs(), (done, total) => setAiStatus(`Getting audio… ${done} of ${total}`));
-    if (res.error) setAiStatus(res.error);
-    else refreshAiStatus();
-  } finally {
-    preparing = false;
-  }
+/** Delete saved audio no word or list needs any more (free; never downloads). */
+function pruneSavedAudio() {
+  if (voice.busy()) return;
+  pruneClips([...allClipSpecs(), ...wordlists.librarySpecs()]).catch(() => {});
 }
 
 function parentButton() {
@@ -1066,7 +1059,6 @@ const actions = {
     if (!r) return;
     update(r.profile);
     ui.hubNote = `🔤 New tricky words: ${r.set.name}!`;
-    setTimeout(prepareAllClips, 0);
     render();
   },
   'tricky-next': () => {
@@ -1074,8 +1066,7 @@ const actions = {
     const r = kid && addTrickySet(kid, Date.now());
     if (!r) return;
     update(r.profile);
-    ui.flash = `${kid.name}'s words this week: tricky set ${trickyState(r.profile).next}, ${r.set.name}.`;
-    setTimeout(prepareAllClips, 0);
+    ui.flash = `${kid.name}'s words this week: tricky set ${trickyState(r.profile).next}, ${r.set.name}.${voiceNote()}`;
     render();
     window.scrollTo(0, 0);
   },
@@ -1143,31 +1134,25 @@ const actions = {
     unlockAudio();
     const ai = data.settings.ai;
     if (!ai.voiceId) return;
-    setAiStatus('Getting a sample…');
     try {
-      const blob = await generateClip(getKey(), ai.voiceId, sentenceClip('because', 'I stayed inside because it rained.'));
-      const a = new Audio(URL.createObjectURL(blob));
+      // One sample per voice per visit, so tapping Test again doesn't use more credit.
+      if (!aiSamples.has(ai.voiceId)) {
+        setAiStatus('Getting a short sample (about 50 characters)…');
+        const blob = await generateClip(getKey(), ai.voiceId, sentenceClip('because', 'I stayed inside because it rained.'));
+        aiSamples.set(ai.voiceId, URL.createObjectURL(blob));
+      }
+      const a = new Audio(aiSamples.get(ai.voiceId));
       await a.play();
       refreshAiStatus();
     } catch (err) {
       setAiStatus(err.message);
     }
   },
-  'ai-prepare': () => {
-    if (!data.settings.ai.enabled) {
-      data.settings.ai.enabled = true;
-      save(data);
-      applySpeech();
-      const box = app.querySelector('[data-action-change="ai-enabled"]');
-      if (box) box.checked = true;
-    }
-    prepareAllClips();
-  },
   'ai-remove-key': async () => {
     if (!confirm('Remove the ElevenLabs key and the saved AI audio from this iPad?')) return;
     setKey('');
     aiVoicesCache = null;
-    data.settings.ai = { enabled: false, voiceId: null, voiceName: null };
+    data.settings.ai = { enabled: false, voiceId: null, voiceName: null, listVoices: data.settings.ai.listVoices || [], madeVoices: [] };
     save(data);
     applySpeech();
     await clearClips();
@@ -1255,8 +1240,26 @@ const actions = {
   },
 };
 
+// Natural voice downloads and per-word voice tags (src/voiceui.js).
+const voice = createVoiceUi({
+  app, esc,
+  data: () => data,
+  save: () => save(data),
+  applySpeech,
+  getKey,
+  listedVoices: () => aiVoicesCache || [],
+  weekWords: (kid) => currentWords(kid),
+  vocabWords: (kid) => vocabOf(kid).words,
+  onDone: () => {
+    refreshAiStatus();
+    wordlists.refreshVoiceCounts();
+  },
+});
+Object.assign(actions, voice.actions);
 // Word Match (vocabulary) lives in its own module and plugs in here.
 const vocab = createVocab({
+  voiceTag: (scope) => voice.wordTagHtml(scope),
+  voiceBulk: (scope) => (getKey() || voice.voiceIds().length ? voice.bulkHtml(scope) : ''),
   app, ui, esc, profile, update, go, render, floatText, heroHtml, starsHtml, superProgressHtml,
   itemEmoji: (id) => ITEMS_BY_ID[id]?.emoji,
   parentKid: () => data.profiles[ui.parentKid],
@@ -1277,7 +1280,7 @@ const wordlists = createWordLists({
     save(data);
     applySpeech();
   },
-  afterWordsAdded: () => setTimeout(prepareAllClips, 0),
+  voice: () => voice,
 });
 Object.assign(actions, wordlists.actions);
 // Times tables game: its own screens and actions (src/mathgame.js).
@@ -1320,18 +1323,16 @@ app.addEventListener('submit', (e) => {
     save(data);
     aiVoicesCache = null;
     aiVoicesLimited = false;
-    ui.flash = 'ElevenLabs key saved on this iPad. Pick a voice and tap Test.';
+    ui.flash = 'ElevenLabs key saved on this iPad. Pick a voice and tap Test. Nothing is downloaded until you tap a ⬇ Download button.';
     render();
     applySpeech();
-    prepareAllClips();
   } else if (kind === 'words') {
     const kid = data.profiles[ui.parentKid];
     const entries = typedEntries();
     if (!entries.length) return;
     const r = addWords(kid, entries, Date.now());
     update(r.profile);
-    ui.flash = `${kid.name}'s words this week: ${entries.length} (${r.added} new${r.returning ? `, ${r.returning} from before` : ''}).`;
-    setTimeout(prepareAllClips, 0);
+    ui.flash = `${kid.name}'s words this week: ${entries.length} (${r.added} new${r.returning ? `, ${r.returning} from before` : ''}).${voiceNote()}`;
     render();
     window.scrollTo(0, 0);
   }
@@ -1355,13 +1356,14 @@ app.addEventListener('change', async (e) => {
     return;
   }
   if (kind === 'ai-voice') {
-    const opt = e.target.selectedOptions[0];
-    data.settings.ai.voiceId = e.target.value || null;
-    data.settings.ai.voiceName = opt ? opt.textContent : null;
+    // Only sets the voice for new downloads; nothing is fetched here.
+    const id = e.target.value || null;
+    data.settings.ai.voiceId = id;
+    data.settings.ai.voiceName = aiVoicesCache?.find((v) => v.id === id)?.name || e.target.selectedOptions[0]?.textContent || null;
     save(data);
     applySpeech();
     refreshAiStatus();
-    prepareAllClips();
+    voice.refresh();
     return;
   }
   if (kind === 'ai-enabled') {
@@ -1369,7 +1371,6 @@ app.addEventListener('change', async (e) => {
     save(data);
     applySpeech();
     refreshAiStatus();
-    if (e.target.checked) prepareAllClips();
     return;
   }
   if (kind === 'tricky') {
@@ -1380,7 +1381,6 @@ app.addEventListener('change', async (e) => {
     update(next);
     ui.flash = !e.target.checked ? `Tricky words paused for ${kid.name}. Their words and stars stay.`
       : before === 0 ? `Tricky words are on for ${kid.name}. This week's set: ${TRICKY_SETS[0].name}.` : `Tricky words are back on for ${kid.name}.`;
-    if (!before && e.target.checked) setTimeout(prepareAllClips, 0);
     render();
     window.scrollTo(0, 0);
     return;
@@ -1394,7 +1394,7 @@ app.addEventListener('change', async (e) => {
     data = restored;
     for (const id of Object.keys(data.profiles)) data.profiles[id] = migrateProfile(data.profiles[id]);
     data.settings = { voiceURI: null, rate: 0.85, ...(data.settings || {}) };
-    data.settings.ai = { enabled: false, voiceId: null, voiceName: null, listVoices: [], ...(data.settings.ai || {}) };
+    data.settings.ai = { enabled: false, voiceId: null, voiceName: null, listVoices: [], madeVoices: [], ...(data.settings.ai || {}) };
     applySpeech();
     save(data);
     ui.flash = 'Backup restored.';
@@ -1434,6 +1434,8 @@ function render(opts = {}) {
   if (ui.screen === 'parent') {
     refreshAiPanel();
     wordlists.refreshVoiceCounts();
+    voice.refresh();
+    pruneSavedAudio();
   }
 }
 

@@ -1,7 +1,7 @@
 // Offline support: precache the app shell, then serve from cache and refresh
 // the cache in the background (stale-while-revalidate), so updates show up on
 // the next launch. Bump VERSION when adding or removing files.
-const VERSION = 'v29';
+const VERSION = 'v30';
 const CACHE = `spelling-${VERSION}`;
 const SHELL = [
   './',
@@ -37,6 +37,7 @@ const SHELL = [
   './src/tricky-words.js',
   './src/wordlists.js',
   './src/wordlists-ui.js',
+  './src/voiceui.js',
   './src/word-lists-builtin.js',
   './src/farm.js',
   './src/farm-content.js',
