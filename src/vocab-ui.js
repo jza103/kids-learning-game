@@ -358,7 +358,8 @@ export function createVocab(ctx) {
       const w = vocabOf(ctx.parentKid()).words.find((x) => x.id === d.id);
       if (w) {
         unlockAudio();
-        sayMeaning(w.word, w.definition);
+        // Play saved natural voice if there is one; never downloads.
+        preloadSpeech(clipsForVocab(w)).then(() => sayMeaning(w.word, w.definition));
       }
     },
     'vocab-restore': () => {
@@ -427,6 +428,7 @@ export function createVocab(ctx) {
         <div class="vocab-tips"></div>
       </form>
       <p class="small muted">Tip: write the meaning the way you'd explain it to your kid, and don't use the word itself. Adding a word that's already there changes its meaning and keeps its stars. ✎ edits a word.</p>
+      ${v.words.length && ctx.voiceBulk ? ctx.voiceBulk(`vocab:${kid.id}`) : ''}
       <p>${v.words.length} words · ${sum.mastered} mastered · ${sum.learning} learning · ${sum.new} not tried yet${stats.answered ? ` · ${stats.correct}/${stats.answered} matched first try` : ''}</p>
       ${
         open
@@ -434,7 +436,7 @@ export function createVocab(ctx) {
             ${sorted
               .map((w) => {
                 const i = v.srs[w.id];
-                return `<tr><td><strong>${esc(w.word)}</strong></td><td class="small">${esc(w.definition)}</td>
+                return `<tr><td><strong>${esc(w.word)}</strong><div>${ctx.voiceTag?.(`vword:${kid.id}:${w.id}`) || ''}</div></td><td class="small">${esc(w.definition)}</td>
                   <td>${ctx.starsHtml(i)}<div class="small muted">${masteryRating(i).label}</div></td>
                   <td class="nowrap"><button class="ghost" data-action="vocab-hear" data-id="${esc(w.id)}" aria-label="Hear ${esc(w.word)}">🔊</button><button class="ghost" data-action="vocab-edit" data-id="${esc(w.id)}" aria-label="Edit ${esc(w.word)}">✎</button><button class="ghost" data-action="vocab-remove" data-id="${esc(w.id)}" aria-label="Delete ${esc(w.word)}">✕</button></td></tr>`;
               })

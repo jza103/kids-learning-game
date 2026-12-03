@@ -66,3 +66,29 @@ test('TTS errors keep ElevenLabs reason in the message', async () => {
     globalThis.fetch = realFetch;
   }
 });
+
+test('each clip reports the first voice (in play order) that has it saved', async () => {
+  const { clipVoices, missingClips, wordVoiceState } = await import('../src/aivoice.js');
+  const w = wordClip('cat');
+  const s = sentenceClip('cat', 'The cat sat.');
+  const d = wordClip('dog');
+  const saved = [clipUrl('sarah', w.id), clipUrl('brian', w.id), clipUrl('brian', s.id)];
+  const by = clipVoices(saved, [w, s, d], ['sarah', 'brian']);
+  assert.equal(by.get(w.id), 'sarah');
+  assert.equal(by.get(s.id), 'brian');
+  assert.equal(by.get(d.id), null);
+  // A clip saved in any voice is not downloaded again, so changing the voice costs nothing.
+  assert.deepEqual(missingClips(saved, [w, s, d], ['george', 'sarah', 'brian']), [d]);
+  assert.deepEqual(missingClips(saved, [w, s, d], []), [w, s, d]);
+  assert.deepEqual(wordVoiceState(by, [w, s]), { state: 'all', voiceId: 'sarah', mixed: true });
+  assert.deepEqual(wordVoiceState(by, [d]), { state: 'none', voiceId: null, mixed: false });
+  assert.equal(wordVoiceState(clipVoices(saved, [d, s], ['brian']), [d, s]).state, 'some');
+});
+
+test('nothing outside a grown-up tap downloads natural voice audio', async () => {
+  const { readFileSync } = await import('node:fs');
+  // prepareClips (the only thing that downloads clips) is called from the download buttons only.
+  for (const f of ['app.js', 'wordlists-ui.js', 'vocab-ui.js', 'speech.js']) {
+    assert.doesNotMatch(readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'), /prepareClips|prepareAllClips/, f);
+  }
+});
