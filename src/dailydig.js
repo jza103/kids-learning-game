@@ -11,13 +11,14 @@ import { dayKey } from './rng.js';
 export const DIG_STREAK = 2;
 export const DIG_EASY_FROM = 3;
 // By which Daily Dig this is for the current list (1st, 2nd, 3rd+).
-// pack: a free pack (no nuggets, but it uses one of today's packs so the
-// daily pack cap holds). rare: that pack has a rare-or-better friend.
-// coins: bonus nuggets, paid in full like mastery rewards.
+// tier: a free Dig reward the kid uses as a pack of at least that tier or as a
+// free Wishing Well wish (src/economy.js openDigPack / digWish). It uses one
+// of today's packs, so the daily pack cap holds. Jason (2026-12-03): never
+// just a common. coins: bonus nuggets, paid in full like mastery rewards.
 export const DIG_REWARDS = [
-  { coins: 30, pack: true, rare: false },
-  { coins: 40, pack: true, rare: false },
-  { coins: 50, pack: true, rare: true },
+  { coins: 30, tier: 'rare' },
+  { coins: 40, tier: 'rare' },
+  { coins: 50, tier: 'epic' },
 ];
 
 export function digReward(count) {
@@ -33,7 +34,7 @@ export function digOf(profile, now) {
   if (d && d.day === today && d.batch === batch) return d;
   // A new list the same day starts a new dig, but the reward stays once a day.
   const claimed = Boolean(d && d.day === today && d.claimed);
-  return { day: today, batch, streaks: {}, done: claimed ? ids(profile) : [], claimed, count };
+  return { day: today, batch, streaks: {}, missed: {}, done: claimed ? ids(profile) : [], claimed, count };
 }
 
 const ids = (profile) => profile.words.filter((w) => w.batch === profile.currentBatch).map((w) => w.id);
@@ -57,6 +58,7 @@ export function digProgress(profile, now) {
     count: d.count,
     reward: digReward(d.claimed ? d.count : d.count + 1),
     streaks: d.streaks,
+    missed: d.missed || {},
   };
 }
 
@@ -68,7 +70,8 @@ export function digProgress(profile, now) {
 export function digAnswer(profile, wordId, result, itemBefore, now) {
   const word = profile.words.find((w) => w.id === wordId);
   if (!word || word.batch !== profile.currentBatch) return { profile, dug: false, claimed: null };
-  const d = digOf(profile, now);
+  let d = digOf(profile, now);
+  if (result === 'wrong') d = { ...d, missed: { ...(d.missed || {}), [wordId]: ((d.missed || {})[wordId] || 0) + 1 } };
   if (d.done.includes(wordId)) return { profile: d === profile.dig ? profile : { ...profile, dig: d }, dug: false, claimed: null };
   const streak = result === 'correct' ? (d.streaks[wordId] || 0) + 1 : 0;
   const dug = streak >= digNeed(itemBefore);
@@ -83,7 +86,7 @@ export function digAnswer(profile, wordId, result, itemBefore, now) {
     p = {
       ...p,
       coins: p.coins + claimed.coins,
-      digPacks: [...(p.digPacks || []), { rare: claimed.rare }],
+      digPacks: [...(p.digPacks || []), { tier: claimed.tier }],
       digsDone: (p.digsDone || 0) + 1,
     };
   }

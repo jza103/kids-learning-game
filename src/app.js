@@ -5,7 +5,7 @@ import { masterySummary, masteryRating, MAX_BOX } from './srs.js';
 import {
   BOX_COINS, COMEBACK_BONUS, PACK_COSTS, packCost, coinPaceNote, COIN_PACE, DAILY_COIN_MAX, DAILY_PACK_CAP, ODDS, CRAFT_COST, SHARDS_FOR_DUPLICATE,
   RARE_PITY, EPIC_PITY, canOpenPack, openPack, craft, packsLeftToday, pityStatus, themeProgress,
-  MASTERY_COINS, SUPER_PACK_EVERY, openSuperPack, openDigPack, WISH_SHARDS, WISH_RARITIES, wishCoinCost, canWish, makeWish, wishPool,
+  MASTERY_COINS, SUPER_PACK_EVERY, openSuperPack, openDigPack, digWish, digWishPool, digTier, WISH_SHARDS, WISH_RARITIES, wishCoinCost, canWish, makeWish, wishPool,
 } from './economy.js';
 import { farmTrait, JOBS, ELEMENTS } from './farm-content.js';
 import { REFRESH_SHARDS } from './sunshine.js';
@@ -15,11 +15,11 @@ import {
 } from './progress.js';
 import { newBattle, applyAnswer, roundOver, hintText, ROUND_LENGTH } from './battle.js';
 import { grant, grantHtml, grantName } from './grant.js';
-import { digProgress, DIG_STREAK, DIG_REWARDS, DIG_EASY_FROM } from './dailydig.js';
+import { digProgress, digNeed, DIG_STREAK, DIG_REWARDS, DIG_EASY_FROM } from './dailydig.js';
 import { ACTIVITIES, activityLabel, arenaHtml, zapText, clearedText, missText, animFor, targetsFor, randomStart } from './mine.js';
 import {
   newProfile, addWords, removeWord, migrateProfile, currentWords, activeItems, recordAnswer, checkSpelling,
-  pickPracticeWord, entryWarnings, cleanEntries,
+  pickPracticeWord, entryWarnings, cleanEntries, setWordStars, testDayOf, noStarLimit, testTomorrow,
 } from './profile.js';
 import { TRICKY_SETS, trickyState, setTricky, autoTricky, addTrickySet, readyForMore, setsLeft, trickySetEntries, WEEK_MS, READY_STARS } from './tricky.js';
 import { load, save, requestPersistence, exportBackup, parseBackup } from './storage.js';
@@ -37,7 +37,7 @@ import { initMath } from './mathgame.js';
 import { initFarm } from './farmui.js';
 
 // Shown on the grown-ups screen so you can tell an update has arrived.
-const APP_VERSION = '2026-12-03.2';
+const APP_VERSION = '2026-12-03.3';
 const app = document.getElementById('app');
 let data = load();
 // claimLegends also catches sets finished before Legendaries existed.
@@ -154,6 +154,7 @@ function wishHtml(p, now) {
     <div class="row"><select data-action-change="wish-attr" aria-label="Wish for">${WISH_ATTRS.map((a) => `<option value="${a.kind}:${a.value}" ${a === attr ? 'selected' : ''}>${a.label}</option>`).join('')}</select>
       <span class="small muted">${left} you don't have yet</span></div>
     <div class="row" style="margin-top:12px">
+      ${(p.digPacks || []).length ? `<button class="super" data-action="dig-wish" ${digWishPool(p, attr, now).length && packsLeftToday(p, now) > 0 ? '' : 'disabled'}>⛏️ Free Dig wish (${digTier(p.digPacks[0]) === 'epic' ? 'epic' : 'rare'})</button>` : ''}
       <button data-action="wish" data-pay="coins" ${coins.ok ? '' : 'disabled'}>Wish · 🟡 ${wishCoinCost(p, now)}</button>
       ${WISH_RARITIES.map((r) => {
         const ok = canWish(p, attr, 'shards', now, r).ok;
@@ -215,18 +216,27 @@ function superProgressHtml(p) {
 }
 
 // ---------- Grown-ups: a word's recent tries ----------
+function setStarsHtml(id, current) {
+  return `<span class="set-stars">${Array.from({ length: MAX_BOX + 1 }, (_, n) => `<button class="ghost nv-mini ${n === current ? 'selected' : ''}" data-action="set-stars" data-id="${esc(id)}" data-n="${n}">${n}⭐</button>`).join('')}</span>`;
+}
+
 function wordHistoryHtml(w, item) {
+  return `<p class="small"><strong>Set stars:</strong> ${setStarsHtml(w.id, item?.box ?? 0)}</p>${wordTriesHtml(w, item)}`;
+}
+
+function wordTriesHtml(w, item) {
   const log = item?.log || [];
   if (!log.length) {
     const n = item?.seen || 0;
     return `<p class="small muted">${n ? `No tries saved yet: tries are saved from this update on (${n} earlier tr${n === 1 ? 'y' : 'ies'} not saved).` : 'Not tried yet.'}</p>`;
   }
   const wrong = log.filter((e) => e.r === 'w' && e.typed);
+  const tries = log.filter((e) => e.r !== 's');
   const counts = {};
   for (const e of wrong) counts[e.typed.toLowerCase()] = (counts[e.typed.toLowerCase()] || 0) + 1;
   const common = Object.entries(counts).sort((a, b) => b[1] - a[1]);
   const when = (t) => new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-  const mark = { c: '✅ Right', a: '💡 Right with a hint', w: '❌' };
+  const mark = { c: '✅ Right', a: '💡 Right with a hint', w: '❌', s: '⭐ set by a grown-up' };
   const days = [];
   for (const e of [...log].reverse()) {
     const day = new Date(e.t).toDateString();
@@ -236,14 +246,15 @@ function wordHistoryHtml(w, item) {
   return `<div class="word-history">
     ${common.length ? `<p class="small"><strong>Misspelled as:</strong> ${common.map(([t, n]) => `<span class="miss-try">${esc(t)}</span>${n > 1 ? ` ×${n}` : ''}`).join(', ')}</p>` : '<p class="small">No misspellings in the saved tries. 🎉</p>'}
     <ul class="small history-list">
-      ${days.map((d) => `<li><span class="muted">${when(d.tries[0].t)}:</span> ${d.tries.reverse().map((e) => e.r === 'w' ? `❌ <span class="miss-try">${esc(e.typed || '?')}</span>` : mark[e.r]).join(' · ')}</li>`).join('')}
+      ${days.map((d) => `<li><span class="muted">${when(d.tries[0].t)}:</span> ${d.tries.reverse().map((e) => e.r === 'w' ? `❌ <span class="miss-try">${esc(e.typed || '?')}</span>` : e.r === 's' ? `⭐ set to ${e.stars} by a grown-up` : mark[e.r]).join(' · ')}</li>`).join('')}
     </ul>
-    <p class="small muted">The last ${log.length} tries, newest day first. Up to 40 are kept per word.</p></div>`;
+    <p class="small muted">The last ${tries.length} tries, newest day first. Up to 40 are kept per word.</p></div>`;
 }
 
 // ---------- Daily Dig (src/dailydig.js) ----------
 function digRewardText(r) {
-  return `🎁 a free pack${r.rare ? ' with a <strong>rare or better</strong> friend' : ''} + ${r.coins} 🟡`;
+  const tier = digTier(r) === 'epic' ? '<strong class="rarity epic">epic</strong>' : '<strong class="rarity rare">rare or better</strong>';
+  return `🎁 a free ${tier} pack or wish + ${r.coins} 🟡`;
 }
 
 function digCardHtml(p, { compact = false } = {}) {
@@ -255,8 +266,17 @@ function digCardHtml(p, { compact = false } = {}) {
     return `<div class="card dig-card done"><strong>⛏️ Today's Dig: done!</strong> ${bar}
       <p class="small muted" style="margin:6px 0 0">Every word dug today. Tomorrow's Dig pays ${digRewardText(next)}.</p></div>`;
   }
+  // Words still to dig, with a dot per right-in-a-row it needs (missed today first).
+  const left = d.left
+    .map((id) => ({ w: p.words.find((x) => x.id === id), need: digNeed(p.srs[id]), got: d.streaks[id] || 0, missed: d.missed[id] || 0 }))
+    .filter((x) => x.w)
+    .sort((a, b) => b.missed - a.missed);
+  const chips = left
+    .map((x) => `<span class="dig-chip${x.missed ? ' missed' : ''}">${x.missed ? '🔁 ' : ''}${esc(x.w.word)} <span class="dots">${'●'.repeat(x.got)}<span class="off">${'●'.repeat(Math.max(0, x.need - x.got))}</span></span></span>`)
+    .join('');
   return `<div class="card dig-card"><strong>⛏️ Today's Dig: ${d.done} of ${d.total} words</strong> ${bar}
     ${compact ? '' : `<p class="small muted" style="margin:6px 0 0">Spell each word right ${DIG_STREAK} times in a row today (words with ${DIG_EASY_FROM}+ ⭐ just once). A miss starts that word over, and it keeps coming back.</p>`}
+    <p class="small" style="margin:8px 0 4px">Still to dig:</p><div class="dig-chips">${chips}</div>
     <p class="small" style="margin:6px 0 0">Reward: ${digRewardText(d.reward)}${d.count ? ` <span class="muted">(Dig ${d.count + 1} on this list)</span>` : ''}</p></div>`;
 }
 
@@ -309,6 +329,7 @@ const screens = {
       </div>
       ${ui.hubNote ? `<div class="card" style="border-color:var(--good)">${esc(ui.hubNote)}</div>` : ''}
       ${trickyHubHtml(p)}
+      ${noStarLimit(p, Date.now()) && p.words.length ? `<div class="card test-card">📝 <strong>${testTomorrow(p, Date.now()) ? 'Spelling test tomorrow!' : 'Spelling test today!'}</strong> No star limit today: practice your words all the way to 5 ⭐.</div>` : ''}
       ${digCardHtml(p)}
       ${
         p.words.length
@@ -410,8 +431,8 @@ const screens = {
       }
       ${
         (p.digPacks || []).length
-          ? `<div class="card dig-card"><h3>⛏️ ${p.digPacks.length} free Dig pack${p.digPacks.length > 1 ? 's' : ''}!</h3>
-             <p class="small">From finishing Today's Dig. No nuggets needed${p.digPacks[0].rare ? ', and this one has a <strong>rare or better</strong> friend' : ''}. It counts as one of today's ${DAILY_PACK_CAP} packs.</p>
+          ? `<div class="card dig-card"><h3>⛏️ ${p.digPacks.length} free Dig reward${p.digPacks.length > 1 ? 's' : ''}!</h3>
+             <p class="small">From finishing Today's Dig. Open it as a free pack with ${digTier(p.digPacks[0]) === 'epic' ? 'an <strong class="rarity epic">epic</strong> friend' : 'a <strong class="rarity rare">rare or better</strong> friend'}, or use it as a free wish at the 🌠 Wishing Well below. It counts as one of today's ${DAILY_PACK_CAP} packs.</p>
              <button class="big" data-action="open-dig" ${left > 0 ? '' : 'disabled'}>Open ${theme.emoji} free pack</button>
              ${left > 0 ? '' : '<p class="small muted">All of today\'s packs are open. It keeps until tomorrow.</p>'}</div>`
           : ''
@@ -616,6 +637,14 @@ const screens = {
         <div class="card">
           <h3>${esc(kid.name)}'s word bank</h3>
           <p>${bank.length} words · ${sum.mastered} mastered · ${sum.learning} learning · ${sum.new} not tried yet · ${kid.stats.correct}/${kid.stats.answered} correct overall</p>
+          <div class="row small" style="margin:6px 0">
+            <label>📝 Spelling test day <select data-action-change="test-day" aria-label="Spelling test day">
+              <option value="" ${testDayOf(kid) == null ? 'selected' : ''}>No test</option>
+              ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => `<option value="${i}" ${testDayOf(kid) === i ? 'selected' : ''}>${d}</option>`).join('')}
+            </select></label>
+            <span class="muted">The day before the test and test day have no star limit, so ${esc(kid.name)} can practice words all the way to 5 ⭐.</span>
+          </div>
+          ${week.size ? `<p class="small" style="margin:6px 0"><strong>Set all of this week's words to:</strong> ${setStarsHtml('*week', -1)}<br><span class="muted">Or tap 📜 on a word to set just that one. Setting 5 ⭐ counts as mastered (pays the mastery reward once).</span></p>` : ''}
           ${bank.length && (getKey() || voice.voiceIds().length) ? `<div class="nv-lines"><strong class="small">This week's words</strong> ${voice.bulkHtml(`week:${kid.id}`)}${bank.length > week.size ? `<strong class="small">All ${bank.length} words</strong> ${voice.bulkHtml(`spelling:${kid.id}`)}` : ''}</div>` : ''}
           ${
             bank.length
@@ -635,8 +664,8 @@ const screens = {
               : ''
           }
           <p class="small muted">Mastery is a 0–${MAX_BOX} star rating. The first 3 stars can come on the first day; from then on a word earns at most one new star a day, so a word takes at least 3 days of practice (they don't have to be in a row) to master and cramming a list in one sitting doesn't (Word Match works the same way; times tables don't wait). A miss takes away 2 stars.
-            ⛏️ Today's Dig: each day, spelling every word on this week's list right ${DIG_STREAK} times in a row (words with ${DIG_EASY_FROM}+ stars just once, so it gets quicker each day) pays a free pack (it uses one of the day's ${DAILY_PACK_CAP} packs) and bonus nuggets: ${DIG_REWARDS.map((r) => r.coins).join(', ')} on the 1st, 2nd and 3rd+ Dig of a list, and from the 3rd the pack has a rare or better friend.
-            📜 shows a word's recent tries, with how it was misspelled.
+            ⛏️ Today's Dig: each day, spelling every word on this week's list right ${DIG_STREAK} times in a row (words with ${DIG_EASY_FROM}+ stars just once, so it gets quicker each day) pays a free pack or wish (it uses one of the day's ${DAILY_PACK_CAP} packs) and bonus nuggets: ${DIG_REWARDS.map((r) => r.coins).join(', ')} on the 1st, 2nd and 3rd+ Dig of a list. The free pack has a rare or better friend (an epic from the 3rd Dig), or the kid can use it as a free Wishing Well wish. While the Dig isn't done, a spelling session keeps going until it is; words missed today come back much more often and words already right today only rarely.
+            📜 shows a word's recent tries, with how it was misspelled, and lets you set its stars.
             🔊 plays a word the way the kids hear it (🎙️ means it has a natural voice saved, and which one; ⬇ downloads one word). ✕ deletes a word completely (for typos), stars and all. Nuggets and cards already earned stay.</p>
           <p class="small muted preview-status"></p>
         </div>
@@ -680,8 +709,11 @@ function playTop() {
   const b = g.battle;
   return `<div class="topbar">
       <button class="secondary" data-action="end-round">Done</button>
-      <span class="pill">Word ${Math.min(b.asked + (g.phase === 'ask' ? 1 : 0), ROUND_LENGTH)} of ${ROUND_LENGTH}</span>
-      ${(() => {
+      ${g.digMode ? `<span class="pill">⛏️ Dig: ${(() => {
+        const d = digProgress(p, Date.now());
+        return d.claimed ? 'done!' : `${d.total - d.done} word${d.total - d.done === 1 ? '' : 's'} left`;
+      })()}</span>` : `<span class="pill">Word ${Math.min(b.asked + (g.phase === 'ask' ? 1 : 0), ROUND_LENGTH)} of ${ROUND_LENGTH}</span>`}
+      ${g.digMode ? '' : (() => {
         const d = digProgress(p, Date.now());
         return d.total ? `<span class="pill" title="Today's Dig">⛏️ ${d.claimed ? '✓' : `${d.done}/${d.total}`}</span>` : '';
       })()}
@@ -887,13 +919,19 @@ async function startRound() {
     reviewUsed: 0,
     earned: { coins: 0, xp: 0, sun: 0 },
     startLevel: levelForXp(p.xp),
+    // Jason (2026-12-03): while today's Dig isn't done, a session keeps going
+    // until it is (Done leaves any time); after that, rounds are 10 words.
+    digMode: (() => {
+      const d = digProgress(p, Date.now());
+      return d.total > 0 && !d.claimed;
+    })(),
   };
   nextWord();
 }
 
 function nextWord() {
   const g = ui.game;
-  if (roundOver(g.battle)) return finishRound();
+  if (g.digMode ? g.dig : roundOver(g.battle)) return finishRound();
   const p = profile();
   const pick = pickPracticeWord(p, Date.now(), Math.random, g.recent, g.reviewUsed);
   if (!pick) return finishRound();
@@ -1182,6 +1220,30 @@ const actions = {
     window.scrollTo(0, 0);
     if (newly.length) floatText(`🏅 ${newly[0].reward}! +${XP_PER.setComplete} XP`);
   },
+  'dig-wish': () => {
+    const attr = WISH_ATTRS.find((a) => `${a.kind}:${a.value}` === ui.wishAttr) || WISH_ATTRS[0];
+    try {
+      const { profile: p1, result } = digWish(profile(), attr, Date.now());
+      const { profile: p2, newly } = claimSetRewards(p1);
+      update(p2);
+      ui.reveal = result;
+      render();
+      window.scrollTo(0, 0);
+      if (newly.length) floatText(`🏅 ${newly[0].reward}! +${XP_PER.setComplete} XP`);
+    } catch {
+      render();
+    }
+  },
+  'set-stars': (d) => {
+    const kid = data.profiles[ui.parentKid];
+    if (!kid) return;
+    const ids = d.id === '*week' ? currentWords(kid).map((w) => w.id) : [d.id];
+    const y = window.scrollY;
+    update(setWordStars(kid, ids, Number(d.n), Date.now()));
+    floatText(d.id === '*week' ? `This week's words set to ${d.n} ⭐` : `Set to ${d.n} ⭐`);
+    render();
+    window.scrollTo(0, y);
+  },
   wish: (d) => {
     const attr = WISH_ATTRS.find((a) => `${a.kind}:${a.value}` === ui.wishAttr) || WISH_ATTRS[0];
     try {
@@ -1342,6 +1404,13 @@ app.addEventListener('change', async (e) => {
   const kind = e.target.dataset.actionChange;
   if (farm.onChange(kind, e, () => data.profiles[ui.parentKid])) return;
   if (wordlists.onChange(kind, e)) return;
+  if (kind === 'test-day') {
+    const kid = data.profiles[ui.parentKid];
+    if (!kid) return;
+    update({ ...kid, testDay: e.target.value === '' ? null : Number(e.target.value) });
+    render();
+    return;
+  }
   if (kind === 'wish-attr') {
     ui.wishAttr = e.target.value;
     render();
