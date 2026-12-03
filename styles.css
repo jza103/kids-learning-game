@@ -440,3 +440,11 @@ button.plot, .critter { position: relative; }
 .grant-list { display: grid; gap: 4px; }
 .grant-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 12px; padding: 4px 0; border-bottom: 1px solid var(--line); }
 .grant-row .row { gap: 6px; }
+
+/* Natural voice downloads and per-word voice tags */
+.nv-bulk { margin: 4px 0 10px; }
+.nv-bulk button { margin-left: 6px; }
+.nv-lines { margin: 8px 0; }
+.nv-word { display: inline-block; margin-top: 2px; }
+.nv-has { color: var(--good); }
+.nv-mini { padding: 2px 8px; min-height: 0; font-size: 0.85em; }

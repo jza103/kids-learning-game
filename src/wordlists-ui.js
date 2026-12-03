@@ -3,7 +3,7 @@
 // AI voice audio for lists so other devices don't have to make it again.
 import { addWords, cleanEntries } from './profile.js';
 import { addVocabWord } from './vocab.js';
-import { clipsForList, countReady, prepareClips, getClip, putClip, charCount } from './aivoice.js';
+import { clipsForList, getClip, putClip } from './aivoice.js';
 import { allLists, findList, saveLists, deleteList, markUsed, makeListFile, parseListText } from './wordlists.js';
 import { ordinal } from './word-lists-builtin.js';
 
@@ -38,7 +38,7 @@ const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g
 
 /**
  * ctx: { app, ui, esc, data(), save(), update(p), render(), parentKid(),
- *        mainVoice() -> { voiceId, voiceName, key } , listVoices(), addListVoice(v), afterWordsAdded() }
+ *        mainVoice() -> { voiceId, voiceName, key } , listVoices(), addListVoice(v), voice() (src/voiceui.js) }
  */
 export function createWordLists(ctx) {
   const { app, ui, esc } = ctx;
@@ -78,8 +78,21 @@ export function createWordLists(ctx) {
         <button class="ghost" data-action="wl-open" data-id="${esc(l.id)}">${open ? 'Hide words' : 'See words'}</button>
         ${l.builtIn ? '' : `<button class="ghost" data-action="wl-delete" data-id="${esc(l.id)}" aria-label="Delete ${esc(l.name)}">✕</button>`}
       </div>` : ''}
-      ${open ? wordsHtml(l) : ''}
+      ${open ? wordsHtml(l) + voiceLine(`list:${l.id}`, [l], l.name) : ''}
     </div>`;
+  }
+
+  function voiceHint() {
+    return ctx.voice().maker() ? ' Natural voice isn\'t downloaded on its own: tap ⬇ Download in their word bank or on this list (See words).' : '';
+  }
+
+  /** A natural voice download line (status, ⬇ Download, progress) for these lists. */
+  function voiceLine(scope, lists, name) {
+    const v = ctx.voice();
+    if (!v.maker() && !v.voiceIds().length) return '';
+    const words = lists.reduce((n, l) => n + l.spelling.length + l.vocab.length, 0);
+    v.defineScope(scope, { label: `the list${lists.length === 1 ? '' : 's'} ${name}`, words, specs: specsFor(lists) });
+    return v.bulkHtml(scope);
   }
 
   function wordsHtml(l) {
@@ -118,9 +131,9 @@ export function createWordLists(ctx) {
       ${groups()
         .map((g) => `<details ${ui.wlGroup === g.key ? 'open' : ''} data-group="${g.key}"><summary><strong>${esc(g.title)}</strong> <span class="small muted">${g.lists.length} list${g.lists.length === 1 ? '' : 's'}</span></summary>
           ${g.lists.map((l) => listRow(l, kid)).join('')}
+          ${voiceLine(`group:${g.key}`, g.lists, `in ${g.title}`)}
           <div class="row wl-group-actions">
-            ${v.canMake ? `<button class="ghost" data-action="wl-make" data-group="${g.key}">🔊 Make voices (about ${charCount(specsFor(g.lists)).toLocaleString()} characters)</button>` : ''}
-            <button class="ghost" data-action="wl-share" data-group="${g.key}">💾 Save as a file${v.voiceId ? ' with voices' : ''}</button>
+            <button class="ghost" data-action="wl-share" data-group="${g.key}">💾 Save as a file${v.voiceId ? ' with saved voices' : ''}</button>
           </div></details>`)
         .join('')}
       <p class="small muted wl-status"></p>
@@ -140,7 +153,7 @@ export function createWordLists(ctx) {
         </div>
       </form>
       ${previewHtml()}
-      <p class="small muted">🔊 Voices: ${v.voiceId ? `${v.canMake ? 'Make voices uses this device\'s ElevenLabs key, once per list.' : 'This device has no ElevenLabs key; it plays voices that came in list files.'} “Save as a file” puts the lists and their voice audio in one file. Send it to another iPad (AirDrop, email or Files) and load it here: the voices come with it.` : 'Set up the AI voice above to make voices for lists, or load a list file that has them.'}</p>
+      <p class="small muted">🔊 Voices: ${v.voiceId ? `${v.canMake ? 'Nothing is downloaded on its own: ⬇ Download (under a grade, or in a list after See words) uses this device\'s ElevenLabs key and says how many characters it will use first.' : 'This device has no ElevenLabs key; it plays voices that came in list files.'} “Save as a file” puts the lists and the voice audio already saved on this device in one file. Send it to another iPad (AirDrop, email or Files) and load it here: the voices come with it.` : 'Set up the AI voice above to make voices for lists, or load a list file that has them.'}</p>
     </div>`;
   }
 
@@ -154,14 +167,13 @@ export function createWordLists(ctx) {
   async function refreshVoiceCounts() {
     const els = app.querySelectorAll('.wl-voice');
     if (!els.length) return;
-    const voices = [...new Set([ctx.mainVoice().voiceId, ...ctx.listVoices().map((v) => v.id)].filter(Boolean))];
+    const voice = ctx.voice();
     for (const el of els) {
       const l = findList(ctx.data(), el.dataset.list);
       if (!l) continue;
       const specs = clipsForList(l);
-      let best = 0;
-      for (const v of voices) best = Math.max(best, await countReady(v, specs).catch(() => 0));
-      el.textContent = !voices.length || !best ? '🔊 device voice for now' : best >= specs.length ? '🔊 AI voice ready' : `🔊 ${best} of ${specs.length} AI voice clips`;
+      const best = specs.length - (await voice.missing(specs)).length;
+      el.textContent = !best ? '🔊 device voice for now' : best >= specs.length ? '🎙️ natural voice saved' : `🎙️ ${best} of ${specs.length} natural voice clips saved`;
     }
   }
 
@@ -202,11 +214,6 @@ export function createWordLists(ctx) {
     return n;
   }
 
-  async function makeVoices(lists, voice) {
-    const res = await prepareClips(voice.key, voice.voiceId, specsFor(lists), (done, total) => setStatus(`Making voices… ${done} of ${total}`));
-    return res;
-  }
-
   const actions = {
     'wl-open': (d) => {
       ui.wlOpen = ui.wlOpen === d.id ? null : d.id;
@@ -221,9 +228,8 @@ export function createWordLists(ctx) {
       const entries = cleanEntries(l.spelling);
       const r = addWords(kid, entries, Date.now());
       ctx.update(markUsed(r.profile, l.id, 'spelling', Date.now()));
-      ui.wlFlash = `${kid.name}'s words this week: ${l.name}, ${entries.length} words (${r.added} new${r.returning ? `, ${r.returning} from before` : ''}).`;
+      ui.wlFlash = `${kid.name}'s words this week: ${l.name}, ${entries.length} words (${r.added} new${r.returning ? `, ${r.returning} from before` : ''}).${voiceHint()}`;
       ui.wlGroup = groups().find((g) => g.lists.some((x) => x.id === l.id))?.key;
-      ctx.afterWordsAdded();
       rerender();
     },
     'wl-vocab': (d) => {
@@ -240,9 +246,8 @@ export function createWordLists(ctx) {
         } catch {}
       }
       ctx.update(markUsed(p, l.id, 'vocab', Date.now()));
-      ui.wlFlash = `Added ${added} new Word Match word${added === 1 ? '' : 's'} for ${kid.name} from ${l.name}${added < l.vocab.length ? ` (${l.vocab.length - added} were already there)` : ''}.`;
+      ui.wlFlash = `Added ${added} new Word Match word${added === 1 ? '' : 's'} for ${kid.name} from ${l.name}${added < l.vocab.length ? ` (${l.vocab.length - added} were already there)` : ''}.${voiceHint()}`;
       ui.wlGroup = groups().find((g) => g.lists.some((x) => x.id === l.id))?.key;
-      ctx.afterWordsAdded();
       rerender();
     },
     'wl-delete': (d) => {
@@ -281,19 +286,6 @@ export function createWordLists(ctx) {
       }
       rerender();
     },
-    'wl-make': async (d) => {
-      const g = groups().find((x) => x.key === d.group);
-      const v = voiceToUse();
-      if (!g || !v.canMake || busy) return;
-      busy = true;
-      try {
-        const res = await makeVoices(g.lists, v);
-        setStatus(res.error || (res.missing ? `Made ${res.made} voice clips for ${g.title}.` : `All the voices for ${g.title} were already made.`));
-      } finally {
-        busy = false;
-      }
-      refreshVoiceCounts();
-    },
     'wl-share': async (d) => {
       const g = groups().find((x) => x.key === d.group);
       if (!g || busy) return;
@@ -303,10 +295,7 @@ export function createWordLists(ctx) {
         let audio = null;
         let missing = 0;
         if (v.voiceId) {
-          if (v.canMake) {
-            const res = await makeVoices(g.lists, v);
-            if (res.error) setStatus(`${res.error} The file will have the voices made so far.`);
-          }
+          // Only audio already saved goes in the file; saving never downloads.
           setStatus('Putting the file together…');
           const clips = {};
           for (const c of specsFor(g.lists)) {
